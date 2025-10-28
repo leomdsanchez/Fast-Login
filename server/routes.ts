@@ -3,35 +3,127 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { generatePassword, isValidCNPJFormat, formatCNPJ } from "./utils";
 import { fetchCNPJData, isCNAEAllowed } from "./cnpj-api";
-import { setupAuth, isAuthenticated } from "./replitAuth";
+import { isAuthenticated, verifyPassword, getUserFromSession } from "./auth";
 import { 
   cnpjValidationRequestSchema, 
   type CNPJValidationResponse,
   insertWidgetSchema,
+  registerSchema,
+  loginSchema,
 } from "@shared/schema";
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // Setup Replit Auth
-  await setupAuth(app);
-
   // ===================================
   // Auth Routes
   // ===================================
 
   /**
+   * POST /api/register
+   * Register a new user
+   */
+  app.post('/api/register', async (req, res) => {
+    try {
+      const validationResult = registerSchema.safeParse(req.body);
+      
+      if (!validationResult.success) {
+        return res.status(400).json({ 
+          message: "Dados inválidos", 
+          errors: validationResult.error.issues 
+        });
+      }
+
+      const { email, password } = validationResult.data;
+
+      // Check if user already exists
+      const existingUser = await storage.getUserByEmail(email);
+      if (existingUser) {
+        return res.status(400).json({ message: "Email já cadastrado" });
+      }
+
+      // Create user
+      const user = await storage.createUser(email, password);
+
+      // Set session
+      req.session.userId = user.id;
+
+      // Return user without password
+      const { passwordHash, ...userWithoutPassword } = user;
+      res.status(201).json(userWithoutPassword);
+    } catch (error) {
+      console.error("Error registering user:", error);
+      res.status(500).json({ message: "Erro ao criar conta" });
+    }
+  });
+
+  /**
+   * POST /api/login
+   * Login with email and password
+   */
+  app.post('/api/login', async (req, res) => {
+    try {
+      const validationResult = loginSchema.safeParse(req.body);
+      
+      if (!validationResult.success) {
+        return res.status(400).json({ 
+          message: "Dados inválidos", 
+          errors: validationResult.error.issues 
+        });
+      }
+
+      const { email, password } = validationResult.data;
+
+      // Find user
+      const user = await storage.getUserByEmail(email);
+      if (!user) {
+        return res.status(401).json({ message: "Email ou senha incorretos" });
+      }
+
+      // Verify password
+      const isValid = await verifyPassword(password, user.passwordHash);
+      if (!isValid) {
+        return res.status(401).json({ message: "Email ou senha incorretos" });
+      }
+
+      // Set session
+      req.session.userId = user.id;
+
+      // Return user without password
+      const { passwordHash, ...userWithoutPassword } = user;
+      res.json(userWithoutPassword);
+    } catch (error) {
+      console.error("Error logging in:", error);
+      res.status(500).json({ message: "Erro ao fazer login" });
+    }
+  });
+
+  /**
+   * POST /api/logout
+   * Logout the current user
+   */
+  app.post('/api/logout', (req, res) => {
+    req.session.destroy((err) => {
+      if (err) {
+        return res.status(500).json({ message: "Erro ao fazer logout" });
+      }
+      res.json({ message: "Logout realizado com sucesso" });
+    });
+  });
+
+  /**
    * GET /api/auth/user
    * Returns the currently logged in user
    */
-  app.get('/api/auth/user', isAuthenticated, async (req: any, res) => {
+  app.get('/api/auth/user', isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
-      const user = await storage.getUser(userId);
+      const user = await getUserFromSession(req);
       
       if (!user) {
         return res.status(404).json({ message: "User not found" });
       }
-      
-      res.json(user);
+
+      // Return user without password
+      const { passwordHash, ...userWithoutPassword } = user;
+      res.json(userWithoutPassword);
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
@@ -46,9 +138,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * POST /api/widgets
    * Creates a new widget for the logged-in user
    */
-  app.post("/api/widgets", isAuthenticated, async (req: any, res) => {
+  app.post("/api/widgets", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const validationResult = insertWidgetSchema.safeParse({
         ...req.body,
         ownerId: userId,
@@ -73,9 +165,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * GET /api/widgets
    * Returns all widgets owned by the logged-in user
    */
-  app.get("/api/widgets", isAuthenticated, async (req: any, res) => {
+  app.get("/api/widgets", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const widgets = await storage.getWidgetsByOwner(userId);
       return res.json(widgets);
     } catch (error) {
@@ -88,9 +180,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * GET /api/widgets/:id
    * Returns a specific widget (must be owned by user)
    */
-  app.get("/api/widgets/:id", isAuthenticated, async (req: any, res) => {
+  app.get("/api/widgets/:id", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const widget = await storage.getWidgetById(req.params.id);
       
       if (!widget) {
@@ -112,9 +204,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * PATCH /api/widgets/:id
    * Updates a widget (must be owned by user)
    */
-  app.patch("/api/widgets/:id", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/widgets/:id", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const widget = await storage.getWidgetById(req.params.id);
       
       if (!widget) {
@@ -146,9 +238,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * DELETE /api/widgets/:id
    * Deletes a widget (must be owned by user)
    */
-  app.delete("/api/widgets/:id", isAuthenticated, async (req: any, res) => {
+  app.delete("/api/widgets/:id", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const widget = await storage.getWidgetById(req.params.id);
       
       if (!widget) {
@@ -180,9 +272,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * GET /api/widgets/:id/submissions
    * Returns all submissions for a widget (must be owned by user)
    */
-  app.get("/api/widgets/:id/submissions", isAuthenticated, async (req: any, res) => {
+  app.get("/api/widgets/:id/submissions", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const widget = await storage.getWidgetById(req.params.id);
       
       if (!widget) {
@@ -205,9 +297,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
    * GET /api/submissions
    * Returns all submissions for all widgets owned by the user
    */
-  app.get("/api/submissions", isAuthenticated, async (req: any, res) => {
+  app.get("/api/submissions", isAuthenticated, async (req, res) => {
     try {
-      const userId = req.user.claims.sub;
+      const userId = req.session.userId!;
       const submissions = await storage.getSubmissionsByOwner(userId);
       return res.json(submissions);
     } catch (error) {

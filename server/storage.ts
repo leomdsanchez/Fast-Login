@@ -1,7 +1,8 @@
 import { randomUUID } from "crypto";
+import bcrypt from "bcryptjs";
 import type {
   User,
-  UpsertUser,
+  InsertUser,
   Widget,
   InsertWidget,
   Submission,
@@ -15,18 +16,31 @@ function generatePublicToken(): string {
   return `widget_${randomUUID().replace(/-/g, '')}`;
 }
 
+// Generate URL-friendly slug from widget name
+function generateSlug(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFD") // Decompose accented characters
+    .replace(/[\u0300-\u036f]/g, "") // Remove diacritics
+    .replace(/[^a-z0-9]+/g, "-") // Replace non-alphanumeric with hyphens
+    .replace(/^-+|-+$/g, "") // Remove leading/trailing hyphens
+    + "-" + randomUUID().slice(0, 6); // Add unique suffix
+}
+
 export interface IStorage {
   // ===================================
-  // Replit Auth User Methods (MANDATORY)
+  // User Auth Methods
   // ===================================
-  getUser(id: string): Promise<User | undefined>;
-  upsertUser(user: UpsertUser): Promise<User>;
+  getUserById(id: string): Promise<User | undefined>;
+  getUserByEmail(email: string): Promise<User | undefined>;
+  createUser(email: string, password: string): Promise<User>;
 
   // ===================================
   // Widget Methods (Multi-Tenant)
   // ===================================
   createWidget(widget: InsertWidget): Promise<Widget>;
   getWidgetById(id: string): Promise<Widget | undefined>;
+  getWidgetBySlug(slug: string): Promise<Widget | undefined>;
   getWidgetByToken(publicToken: string): Promise<Widget | undefined>;
   getWidgetsByOwner(ownerId: string): Promise<Widget[]>;
   updateWidget(id: string, updates: Partial<InsertWidget>): Promise<Widget | undefined>;
@@ -50,6 +64,7 @@ export interface IStorage {
 
 export class MemStorage implements IStorage {
   private users: Map<string, User>;
+  private usersByEmail: Map<string, string>; // email -> userId index
   private widgets: Map<string, Widget>;
   private submissions: Map<string, Submission>;
   private b2bAccounts: Map<string, B2BAccount>;
@@ -57,17 +72,20 @@ export class MemStorage implements IStorage {
 
   // Indexes for faster lookups
   private widgetsByOwner: Map<string, Set<string>>;
+  private widgetsBySlug: Map<string, string>;
   private widgetsByToken: Map<string, string>;
   private submissionsByWidget: Map<string, Set<string>>;
 
   constructor() {
     this.users = new Map();
+    this.usersByEmail = new Map();
     this.widgets = new Map();
     this.submissions = new Map();
     this.b2bAccounts = new Map();
     
     // Initialize indexes
     this.widgetsByOwner = new Map();
+    this.widgetsBySlug = new Map();
     this.widgetsByToken = new Map();
     this.submissionsByWidget = new Map();
     
@@ -81,27 +99,32 @@ export class MemStorage implements IStorage {
   }
 
   // ===================================
-  // Replit Auth User Methods
+  // User Auth Methods
   // ===================================
 
-  async getUser(id: string): Promise<User | undefined> {
+  async getUserById(id: string): Promise<User | undefined> {
     return this.users.get(id);
   }
 
-  async upsertUser(userData: UpsertUser): Promise<User> {
-    const existingUser = this.users.get(userData.id!);
+  async getUserByEmail(email: string): Promise<User | undefined> {
+    const userId = this.usersByEmail.get(email.toLowerCase());
+    return userId ? this.users.get(userId) : undefined;
+  }
+
+  async createUser(email: string, password: string): Promise<User> {
+    const id = randomUUID();
+    const passwordHash = await bcrypt.hash(password, 10);
     
     const user: User = {
-      id: userData.id || randomUUID(),
-      email: userData.email || null,
-      firstName: userData.firstName || null,
-      lastName: userData.lastName || null,
-      profileImageUrl: userData.profileImageUrl || null,
-      createdAt: existingUser?.createdAt || new Date(),
+      id,
+      email: email.toLowerCase(),
+      passwordHash,
+      createdAt: new Date(),
       updatedAt: new Date(),
     };
     
-    this.users.set(user.id, user);
+    this.users.set(id, user);
+    this.usersByEmail.set(email.toLowerCase(), id);
     return user;
   }
 
@@ -111,10 +134,12 @@ export class MemStorage implements IStorage {
 
   async createWidget(insertWidget: InsertWidget): Promise<Widget> {
     const id = randomUUID();
+    const slug = generateSlug(insertWidget.name);
     const publicToken = generatePublicToken();
     
     const widget: Widget = {
       id,
+      slug,
       publicToken,
       ownerId: insertWidget.ownerId,
       name: insertWidget.name,
@@ -132,6 +157,7 @@ export class MemStorage implements IStorage {
       this.widgetsByOwner.set(widget.ownerId, new Set());
     }
     this.widgetsByOwner.get(widget.ownerId)!.add(id);
+    this.widgetsBySlug.set(slug, id);
     this.widgetsByToken.set(publicToken, id);
     
     return widget;
@@ -139,6 +165,11 @@ export class MemStorage implements IStorage {
 
   async getWidgetById(id: string): Promise<Widget | undefined> {
     return this.widgets.get(id);
+  }
+
+  async getWidgetBySlug(slug: string): Promise<Widget | undefined> {
+    const widgetId = this.widgetsBySlug.get(slug);
+    return widgetId ? this.widgets.get(widgetId) : undefined;
   }
 
   async getWidgetByToken(publicToken: string): Promise<Widget | undefined> {
@@ -175,6 +206,7 @@ export class MemStorage implements IStorage {
     
     // Clean up indexes
     this.widgetsByOwner.get(widget.ownerId)?.delete(id);
+    this.widgetsBySlug.delete(widget.slug);
     this.widgetsByToken.delete(widget.publicToken);
     
     // Delete all submissions for this widget

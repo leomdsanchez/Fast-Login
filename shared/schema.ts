@@ -4,10 +4,10 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
 // ===================================
-// Replit Auth Tables (MANDATORY)
+// Session Storage
 // ===================================
 
-// Session storage table for Replit Auth
+// Session storage table
 export const sessions = pgTable(
   "sessions",
   {
@@ -18,19 +18,39 @@ export const sessions = pgTable(
   (table) => [index("IDX_session_expire").on(table.expire)],
 );
 
-// User table for Replit Auth
+// ===================================
+// User Authentication
+// ===================================
+
+// User table with email/password auth
 export const users = pgTable("users", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
-  email: varchar("email").unique(),
-  firstName: varchar("first_name"),
-  lastName: varchar("last_name"),
-  profileImageUrl: varchar("profile_image_url"),
+  email: varchar("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });
 
-export type UpsertUser = typeof users.$inferInsert;
+export const insertUserSchema = createInsertSchema(users).omit({
+  id: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const registerSchema = z.object({
+  email: z.string().email("Email inválido"),
+  password: z.string().min(6, "Senha deve ter pelo menos 6 caracteres"),
+});
+
+export const loginSchema = z.object({
+  email: z.string().email("Email inválido"),
+  password: z.string().min(1, "Senha é obrigatória"),
+});
+
+export type InsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof users.$inferSelect;
+export type RegisterData = z.infer<typeof registerSchema>;
+export type LoginData = z.infer<typeof loginSchema>;
 
 // ===================================
 // Multi-Tenant Widget System
@@ -41,6 +61,7 @@ export const widgets = pgTable("widgets", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   ownerId: varchar("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  slug: text("slug").notNull().unique(), // URL-friendly identifier (e.g., /widget/meu-form)
   publicToken: text("public_token").notNull().unique(), // Used for embedding
   allowedCnaes: text("allowed_cnaes").array().notNull().default(sql`ARRAY[]::text[]`),
   requireWhatsapp: boolean("require_whatsapp").notNull().default(false),
@@ -51,6 +72,7 @@ export const widgets = pgTable("widgets", {
 
 export const insertWidgetSchema = createInsertSchema(widgets).omit({
   id: true,
+  slug: true,
   publicToken: true,
   createdAt: true,
   updatedAt: true,
