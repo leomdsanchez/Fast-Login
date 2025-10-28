@@ -11,7 +11,7 @@ declare module "express-session" {
 
 // Middleware to check if user is authenticated
 export function isAuthenticated(req: Request, res: Response, next: NextFunction) {
-  if (!req.session.userId) {
+  if (!req.session || !req.session.userId) {
     return res.status(401).json({ message: "Unauthorized" });
   }
   next();
