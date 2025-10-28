@@ -2,9 +2,14 @@
 
 ## Overview
 
-This is a B2B registration widget system that validates Brazilian company tax IDs (CNPJs) and restricts access based on business classification codes (CNAEs). The system provides an embeddable registration form that fetches company data from public APIs, validates business types against configurable allow-lists, and automatically generates secure access credentials for approved businesses.
+This is a **multi-tenant B2B registration widget system** that validates Brazilian company tax IDs (CNPJs) and restricts access based on business classification codes (CNAEs). The system provides embeddable registration forms that fetch company data from public APIs, validate business types against configurable allow-lists, and automatically generate secure access credentials for approved businesses.
 
-The application serves two primary interfaces: a public-facing registration widget for B2B customers and an administrative dashboard for configuring validation rules and managing allowed business types.
+**Multi-Tenant Architecture (Updated Oct 2025)**: Each authenticated proprietário (business owner) can create and manage multiple customized registration widgets. Each widget has its own CNAE configuration, public token for embedding, and isolated submission tracking. The system now supports authentication via Replit Auth with Google, GitHub, Apple, and email/password login options.
+
+The application serves three primary interfaces:
+1. **Public Widget**: Embeddable registration form accessed via unique publicToken
+2. **Landing Page**: Marketing page for unauthenticated visitors
+3. **Authenticated Dashboard**: Widget management and submissions tracking for logged-in proprietários
 
 ## User Preferences
 
@@ -61,39 +66,64 @@ Preferred communication style: Simple, everyday language.
 
 **Schema Design** (defined in `shared/schema.ts`):
 
-1. **b2b_accounts table**:
-   - Stores validated company registrations
-   - Fields: id (UUID), cnpj (unique), email, password, companyName, whatsapp
-   - CNPJ serves as natural unique identifier
+1. **users table** (Multi-tenant proprietários):
+   - Stores authenticated business owners
+   - Fields: id (serial PK), replitAuthId (unique), email, name, createdAt
+   - replitAuthId links to Replit Auth identity
 
-2. **widget_configurations table**:
-   - Single-row configuration store
-   - Fields: id (UUID), allowedCnaes (text array), whatsappEnabled (boolean), extraFieldsEnabled (boolean)
-   - Array-based CNAE storage for flexible business type filtering
+2. **sessions table** (PostgreSQL session storage):
+   - Stores Express session data for persistence
+   - Managed by connect-pg-simple session store
+   - Fields: sid (PK), sess (JSON), expire
 
-**Storage Abstraction**: IStorage interface with MemStorage in-memory implementation for development/testing. Production uses Drizzle ORM with PostgreSQL.
+3. **widgets table** (Multi-tenant widget configurations):
+   - Each proprietário can own multiple widgets
+   - Fields: id (serial PK), ownerId (FK to users), name, publicToken (unique), allowedCnaes (text array), whatsappEnabled, extraFieldsEnabled, createdAt, updatedAt
+   - publicToken is a cryptographically secure UUID for public embedding
 
-**Migration Strategy**: Drizzle Kit handles schema migrations with output to `/migrations` directory.
+4. **submissions table** (Isolated submissions per widget):
+   - Stores CNPJ validation submissions
+   - Fields: id (serial PK), widgetId (FK to widgets), cnpj, email, password, companyName, whatsapp, createdAt
+   - Tenant-scoped: submissions linked to specific widgets
+
+**Storage Abstraction**: IStorage interface with MemStorage in-memory implementation for development/MVP. MemStorage includes multi-tenant methods (getWidgetsByOwner, getSubmissionsByWidget, etc.).
+
+**Migration Strategy**: Drizzle Kit handles schema migrations with `npm run db:push --force` command.
 
 **Key Design Decisions**:
 - Schema shared between client and server via `@shared` path alias
 - Zod schemas generated from Drizzle schemas using drizzle-zod for type safety
-- In-memory storage fallback allows development without database
-- Configuration designed as single-row table (singleton pattern)
+- publicToken provides secure, read-only access to widget configuration for public forms
+- Foreign key constraints ensure data integrity and cascading deletes
+- Tenant isolation enforced at storage layer with ownerId filtering
 
 ### Authentication and Authorization
 
-**Authentication**: Password-based authentication with auto-generated secure credentials.
+**Proprietário Authentication (Replit Auth)**: Multi-tenant authentication using Replit Auth with support for:
+- Google OAuth
+- GitHub OAuth
+- Apple OAuth  
+- Email/password authentication
 
-**Password Generation**: Custom implementation generating 12-character alphanumeric passwords in format XXXX-XXXX-XXXX, excluding visually similar characters (I, l, 1, O, 0).
+**Implementation Details**:
+- `server/replitAuth.ts` configures Replit Auth strategy with custom callback handlers
+- On successful login, user record is created/updated in `users` table with replitAuthId
+- Sessions persisted in PostgreSQL via connect-pg-simple session store
+- `isAuthenticated` middleware protects dashboard and widget management routes
 
-**Session Management**: Express session middleware with PostgreSQL session store (connect-pg-simple).
+**B2B Registration Password Generation**: For validated CNPJ submissions, passwords are auto-generated server-side using 12-character alphanumeric format (XXXX-XXXX-XXXX), excluding visually similar characters (I, l, 1, O, 0).
+
+**Authorization Model**:
+- Public widgets accessible via publicToken (read-only widget configuration)
+- Authenticated routes require valid session (managed by Express session)
+- Tenant isolation: proprietários can only access their own widgets and submissions
+- Widget CRUD operations filtered by `ownerId` at storage layer
 
 **Key Design Decisions**:
-- Passwords auto-generated server-side and displayed once to user
-- No traditional login flow implemented yet (mock login page exists)
-- Sessions stored in database for persistence across restarts
-- Credentials include option for include cookies for CORS scenarios
+- Replit Auth provides seamless SSO experience without managing OAuth apps
+- PostgreSQL session store ensures sessions persist across server restarts
+- publicToken enables secure embedding without exposing proprietário credentials
+- Tenant scoping enforced at API layer prevents cross-tenant data leaks
 
 ### External Dependencies
 
