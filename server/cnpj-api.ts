@@ -18,10 +18,14 @@ async function fetchFromBrasilAPI(cnpj: string): Promise<CNPJData | null> {
     );
 
     if (response.data) {
+      const cnae_fiscal = response.data.cnae_fiscal_principal?.codigo || 
+                         response.data.cnae_fiscal || 
+                         "";
+      
       return {
         cnpj: response.data.cnpj,
         companyName: response.data.razao_social || response.data.nome_fantasia || "Empresa",
-        cnae: response.data.cnae_fiscal || "",
+        cnae: String(cnae_fiscal),
         status: response.data.situacao_cadastral,
       };
     }
@@ -43,10 +47,14 @@ async function fetchFromMinhaReceita(cnpj: string): Promise<CNPJData | null> {
     );
 
     if (response.data) {
+      const cnae_fiscal = response.data.cnae_fiscal_principal?.codigo || 
+                         response.data.cnae_fiscal || 
+                         "";
+      
       return {
         cnpj: response.data.cnpj,
         companyName: response.data.razao_social || response.data.nome || "Empresa",
-        cnae: response.data.cnae_fiscal || "",
+        cnae: String(cnae_fiscal),
         status: response.data.situacao_cadastral,
       };
     }
@@ -95,11 +103,17 @@ export function isCNAEAllowed(cnae: string, allowedCnaes: string[]): boolean {
     return false;
   }
 
+  const cnaeString = String(cnae);
+  
+  if (!cnaeString || cnaeString.trim() === "") {
+    return false;
+  }
+
   // Normalize CNAE format (remove non-numeric/dash chars)
-  const normalizedCnae = cnae.replace(/[^\d-\/]/g, "");
+  const normalizedCnae = cnaeString.replace(/[^\d-\/]/g, "");
 
   return allowedCnaes.some((allowed) => {
-    const normalizedAllowed = allowed.replace(/[^\d-\/]/g, "");
+    const normalizedAllowed = String(allowed).replace(/[^\d-\/]/g, "");
     return normalizedCnae === normalizedAllowed || normalizedCnae.startsWith(normalizedAllowed);
   });
 }
