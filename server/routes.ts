@@ -309,7 +309,139 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ===================================
-  // Public Widget Validation Endpoint
+  // Public Widget Routes (No Auth Required)
+  // ===================================
+
+  /**
+   * GET /api/widget/:slug
+   * Returns widget configuration by slug (public access)
+   */
+  app.get("/api/widget/:slug", async (req, res) => {
+    try {
+      const { slug } = req.params;
+      const widget = await storage.getWidgetBySlug(slug);
+      
+      if (!widget) {
+        return res.status(404).json({ message: "Widget not found" });
+      }
+
+      // Return only public fields
+      const publicWidget = {
+        id: widget.id,
+        name: widget.name,
+        slug: widget.slug,
+        allowedCnaes: widget.allowedCnaes,
+        requireWhatsapp: widget.requireWhatsapp || false,
+        requireEmail: widget.requireEmail !== false,
+      };
+
+      return res.json(publicWidget);
+    } catch (error) {
+      console.error("Error fetching widget by slug:", error);
+      return res.status(500).json({ message: "Failed to fetch widget" });
+    }
+  });
+
+  /**
+   * POST /api/widget/:slug/validate
+   * Validates CNPJ and creates submission for a specific widget
+   */
+  app.post("/api/widget/:slug/validate", async (req, res) => {
+    try {
+      const { slug } = req.params;
+      const { cnpj, email, whatsapp } = req.body;
+
+      // Get widget by slug
+      const widget = await storage.getWidgetBySlug(slug);
+      
+      if (!widget) {
+        return res.status(404).json({
+          approved: false,
+          message: "Formulário não encontrado",
+        });
+      }
+
+      // Validate CNPJ format
+      if (!isValidCNPJFormat(cnpj)) {
+        return res.status(400).json({
+          approved: false,
+          message: "CNPJ inválido. Verifique o formato.",
+        });
+      }
+
+      // Check if CNPJ already registered for this widget
+      const existingSubmission = await storage.getSubmissionByCnpj(widget.id, cnpj);
+      if (existingSubmission) {
+        return res.status(400).json({
+          approved: false,
+          message: "Este CNPJ já está cadastrado neste formulário.",
+        });
+      }
+
+      // Fetch CNPJ data from APIs
+      const cnpjData = await fetchCNPJData(cnpj);
+      
+      if (!cnpjData) {
+        return res.status(500).json({
+          approved: false,
+          message: "Não foi possível validar o CNPJ. Tente novamente mais tarde.",
+        });
+      }
+
+      // Check if widget has allowed CNAEs configured
+      if (!widget.allowedCnaes || widget.allowedCnaes.length === 0) {
+        return res.status(403).json({
+          approved: false,
+          message: "Formulário não configurado. Entre em contato com o proprietário.",
+        });
+      }
+
+      // Check if CNAE is allowed
+      const cnaeAllowed = isCNAEAllowed(cnpjData.cnae, widget.allowedCnaes);
+      
+      if (!cnaeAllowed) {
+        return res.json({
+          approved: false,
+          message: `CNAE ${cnpjData.cnae} não autorizado para cadastro neste formulário.`,
+          companyName: cnpjData.companyName,
+          cnae: cnpjData.cnae,
+        });
+      }
+
+      // Generate password
+      const password = generatePassword();
+
+      // Create submission
+      const submission = await storage.createSubmission({
+        widgetId: widget.id,
+        cnpj: cnpj,
+        email,
+        password,
+        companyName: cnpjData.companyName,
+        cnae: cnpjData.cnae,
+        whatsapp: whatsapp || null,
+        status: "approved",
+      });
+
+      // Return success
+      return res.json({
+        approved: true,
+        message: "Cadastro aprovado com sucesso!",
+        companyName: cnpjData.companyName,
+        cnae: cnpjData.cnae,
+        password: password,
+      });
+    } catch (error) {
+      console.error("Error validating CNPJ:", error);
+      return res.status(500).json({
+        approved: false,
+        message: "Erro ao processar validação. Tente novamente.",
+      });
+    }
+  });
+
+  // ===================================
+  // Public Widget Validation Endpoint (Legacy)
   // ===================================
 
   /**

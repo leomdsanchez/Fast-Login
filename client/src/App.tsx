@@ -9,6 +9,7 @@ import NotFound from "@/pages/not-found";
 import AuthPage from "@/pages/auth";
 import WidgetDemo from "@/pages/widget-demo";
 import Dashboard from "@/pages/dashboard";
+import WidgetPublic from "@/pages/widget-public";
 
 // Wrapper for protected routes
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
@@ -70,6 +71,9 @@ function Router() {
       <Route path="/dashboard">
         <ProtectedRoute component={Dashboard} />
       </Route>
+      
+      {/* Public widget page with slug */}
+      <Route path="/widget/:slug" component={WidgetPublic} />
       
       {/* Public widget demo page */}
       <Route path="/widget" component={WidgetDemo} />
