@@ -4,6 +4,8 @@ export interface CNPJData {
   cnpj: string;
   companyName: string;
   cnae: string;
+  email?: string;
+  phone?: string;
   status?: string;
 }
 
@@ -55,6 +57,8 @@ async function fetchFromMinhaReceita(cnpj: string): Promise<CNPJData | null> {
         cnpj: response.data.cnpj,
         companyName: response.data.razao_social || response.data.nome || "Empresa",
         cnae: String(cnae_fiscal),
+        email: response.data.email || undefined,
+        phone: response.data.telefone || undefined,
         status: response.data.situacao_cadastral,
       };
     }

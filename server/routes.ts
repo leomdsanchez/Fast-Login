@@ -330,6 +330,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         id: widget.id,
         name: widget.name,
         slug: widget.slug,
+        publicToken: widget.publicToken,
         allowedCnaes: widget.allowedCnaes,
         requireWhatsapp: widget.requireWhatsapp || false,
         requireEmail: widget.requireEmail !== false,
@@ -441,27 +442,124 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // ===================================
-  // Public Widget Validation Endpoint (Legacy)
+  // CNPJ Validation Routes (Public)
   // ===================================
 
   /**
+   * POST /api/check-cnpj
+   * Step 1: Check if CNPJ can register (doesn't create account)
+   * Returns company data if valid, or alreadyRegistered flag
+   */
+  app.post("/api/check-cnpj", async (req, res) => {
+    try {
+      const { publicToken, cnpj } = req.body;
+
+      if (!publicToken || !cnpj) {
+        return res.status(400).json({
+          valid: false,
+          message: "Dados inválidos. CNPJ e token são obrigatórios.",
+        });
+      }
+
+      // Get widget by public token
+      const widget = await storage.getWidgetByToken(publicToken);
+      
+      if (!widget) {
+        return res.status(404).json({
+          valid: false,
+          message: "Widget não encontrado.",
+        });
+      }
+
+      // Validate CNPJ format
+      if (!isValidCNPJFormat(cnpj)) {
+        return res.status(400).json({
+          valid: false,
+          message: "CNPJ inválido. Verifique o formato.",
+        });
+      }
+
+      // Check if CNPJ already registered for this widget
+      const existingSubmission = await storage.getSubmissionByCnpj(widget.id, cnpj);
+      if (existingSubmission) {
+        return res.status(200).json({
+          valid: true,
+          alreadyRegistered: true,
+          message: "CNPJ já cadastrado. Redirecionando para loja...",
+        });
+      }
+
+      // Fetch CNPJ data from APIs
+      const cnpjData = await fetchCNPJData(cnpj);
+      
+      if (!cnpjData) {
+        return res.status(500).json({
+          valid: false,
+          message: "Não foi possível validar o CNPJ. Tente novamente.",
+        });
+      }
+
+      // Check if widget has allowed CNAEs
+      if (!widget.allowedCnaes || widget.allowedCnaes.length === 0) {
+        return res.status(403).json({
+          valid: false,
+          message: "Widget não configurado.",
+        });
+      }
+
+      // Check if CNAE is allowed
+      const cnaeAllowed = isCNAEAllowed(cnpjData.cnae, widget.allowedCnaes);
+      
+      if (!cnaeAllowed) {
+        return res.status(403).json({
+          valid: false,
+          message: `CNAE ${cnpjData.cnae} não autorizado para cadastro.`,
+          companyData: {
+            cnpj: formatCNPJ(cnpjData.cnpj),
+            companyName: cnpjData.companyName,
+            cnae: cnpjData.cnae,
+          },
+        });
+      }
+
+      // Return company data without creating account yet
+      return res.status(200).json({
+        valid: true,
+        alreadyRegistered: false,
+        message: "Empresa habilitada para cadastro!",
+        companyData: {
+          cnpj: formatCNPJ(cnpjData.cnpj),
+          companyName: cnpjData.companyName,
+          cnae: cnpjData.cnae,
+          email: cnpjData.email || undefined,
+          phone: cnpjData.phone || undefined,
+        },
+      });
+    } catch (error) {
+      console.error("Error checking CNPJ:", error);
+      return res.status(500).json({
+        valid: false,
+        message: "Erro interno. Tente novamente.",
+      });
+    }
+  });
+
+  /**
    * POST /api/validate-cnpj
+   * Step 2: Create account with email (after CNPJ check)
    * Public endpoint - validates CNPJ based on widget configuration
    * Requires publicToken to identify which widget is being used
    */
   app.post("/api/validate-cnpj", async (req, res) => {
     try {
-      // Validate request body
-      const validationResult = cnpjValidationRequestSchema.safeParse(req.body);
+      const { publicToken, cnpj, email, whatsapp } = req.body;
       
-      if (!validationResult.success) {
+      if (!publicToken || !cnpj || !email) {
         return res.status(400).json({
           valid: false,
-          message: "Dados inválidos. Verifique o CNPJ, e-mail e token do widget.",
+          message: "Dados inválidos. CNPJ, email e token são obrigatórios.",
         } as CNPJValidationResponse);
       }
-
-      const { publicToken, cnpj, email, whatsapp } = validationResult.data;
 
       // Get widget by public token
       const widget = await storage.getWidgetByToken(publicToken);
@@ -558,59 +656,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
         valid: false,
         message: "Erro interno do servidor. Tente novamente.",
       } as CNPJValidationResponse);
-    }
-  });
-
-  // ===================================
-  // Legacy Routes (For Backward Compatibility)
-  // ===================================
-
-  /**
-   * GET /api/config
-   * Returns global widget configuration (legacy)
-   */
-  app.get("/api/config", async (req, res) => {
-    try {
-      const config = await storage.getConfiguration();
-      
-      if (!config) {
-        return res.json({
-          id: "default",
-          allowedCnaes: [],
-          whatsappEnabled: false,
-          extraFieldsEnabled: false,
-        });
-      }
-
-      return res.json(config);
-    } catch (error) {
-      console.error("Error fetching config:", error);
-      return res.status(500).json({ error: "Failed to fetch configuration" });
-    }
-  });
-
-  /**
-   * PATCH /api/config
-   * Updates global widget configuration (legacy)
-   */
-  app.patch("/api/config", async (req, res) => {
-    try {
-      const updates = req.body;
-      
-      const validFields = ["allowedCnaes", "whatsappEnabled", "extraFieldsEnabled"];
-      const filteredUpdates: any = {};
-      
-      for (const key of validFields) {
-        if (key in updates) {
-          filteredUpdates[key] = updates[key];
-        }
-      }
-
-      const updatedConfig = await storage.updateConfiguration(filteredUpdates);
-      return res.json(updatedConfig);
-    } catch (error) {
-      console.error("Error updating config:", error);
-      return res.status(500).json({ error: "Failed to update configuration" });
     }
   });
 

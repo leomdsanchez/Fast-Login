@@ -13,9 +13,6 @@ export default function Home() {
   };
 
   const getInitials = () => {
-    if (user?.firstName && user?.lastName) {
-      return `${user.firstName[0]}${user.lastName[0]}`.toUpperCase();
-    }
     if (user?.email) {
       return user.email[0].toUpperCase();
     }
@@ -29,14 +26,11 @@ export default function Home() {
         <div className="container mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-4">
             <Avatar data-testid="avatar-user">
-              <AvatarImage src={user?.profileImageUrl || undefined} />
               <AvatarFallback>{getInitials()}</AvatarFallback>
             </Avatar>
             <div>
               <p className="font-semibold" data-testid="text-user-name">
-                {user?.firstName && user?.lastName 
-                  ? `${user.firstName} ${user.lastName}`
-                  : user?.email || "Usuário"}
+                {user?.email || "Usuário"}
               </p>
               <p className="text-sm text-muted-foreground" data-testid="text-user-email">
                 {user?.email || ""}

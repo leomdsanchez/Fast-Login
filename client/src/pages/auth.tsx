@@ -41,8 +41,7 @@ export default function AuthPage() {
   const authMutation = useMutation({
     mutationFn: async (data: AuthFormData) => {
       const endpoint = isLogin ? "/api/login" : "/api/register";
-      const response = await apiRequest("POST", endpoint, data);
-      return response.json();
+      return apiRequest("POST", endpoint, data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });

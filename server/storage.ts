@@ -1,5 +1,7 @@
 import { randomUUID } from "crypto";
 import bcrypt from "bcryptjs";
+import { eq, and } from "drizzle-orm";
+import { db } from "./db";
 import type {
   User,
   InsertUser,
@@ -10,6 +12,7 @@ import type {
   B2BAccount,
   WidgetConfiguration,
 } from "@shared/schema";
+import * as schema from "@shared/schema";
 
 // Generate a random public token for widgets
 function generatePublicToken(): string {
@@ -312,4 +315,193 @@ export class MemStorage implements IStorage {
   }
 }
 
-export const storage = new MemStorage();
+// ===================================
+// PostgreSQL Storage Implementation
+// ===================================
+
+export class DBStorage implements IStorage {
+  // ===================================
+  // User Auth Methods
+  // ===================================
+
+  async getUserById(id: string): Promise<User | undefined> {
+    const users = await db.select().from(schema.users).where(eq(schema.users.id, id)).limit(1);
+    return users[0];
+  }
+
+  async getUserByEmail(email: string): Promise<User | undefined> {
+    const users = await db.select().from(schema.users).where(eq(schema.users.email, email.toLowerCase())).limit(1);
+    return users[0];
+  }
+
+  async createUser(email: string, password: string): Promise<User> {
+    const id = randomUUID();
+    const passwordHash = await bcrypt.hash(password, 10);
+    
+    const result = await db.insert(schema.users).values({
+      id,
+      email: email.toLowerCase(),
+      passwordHash,
+    }).returning();
+    
+    return result[0];
+  }
+
+  // ===================================
+  // Widget Methods
+  // ===================================
+
+  async createWidget(insertWidget: InsertWidget & { slug?: string; publicToken?: string }): Promise<Widget> {
+    const id = randomUUID();
+    const slug = insertWidget.slug || generateSlug(insertWidget.name);
+    const publicToken = insertWidget.publicToken || generatePublicToken();
+    
+    const result = await db.insert(schema.widgets).values({
+      id,
+      slug,
+      publicToken,
+      ownerId: insertWidget.ownerId,
+      name: insertWidget.name,
+      allowedCnaes: insertWidget.allowedCnaes || [],
+      requireWhatsapp: insertWidget.requireWhatsapp || false,
+      requireEmail: insertWidget.requireEmail !== false,
+    }).returning();
+    
+    return result[0];
+  }
+
+  async getWidgetById(id: string): Promise<Widget | undefined> {
+    const widgets = await db.select().from(schema.widgets).where(eq(schema.widgets.id, id)).limit(1);
+    return widgets[0];
+  }
+
+  async getWidgetBySlug(slug: string): Promise<Widget | undefined> {
+    const widgets = await db.select().from(schema.widgets).where(eq(schema.widgets.slug, slug)).limit(1);
+    return widgets[0];
+  }
+
+  async getWidgetByToken(publicToken: string): Promise<Widget | undefined> {
+    const widgets = await db.select().from(schema.widgets).where(eq(schema.widgets.publicToken, publicToken)).limit(1);
+    return widgets[0];
+  }
+
+  async getWidgetsByOwner(ownerId: string): Promise<Widget[]> {
+    return db.select().from(schema.widgets).where(eq(schema.widgets.ownerId, ownerId));
+  }
+
+  async updateWidget(id: string, updates: Partial<InsertWidget>): Promise<Widget | undefined> {
+    const result = await db.update(schema.widgets)
+      .set({
+        ...updates,
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.widgets.id, id))
+      .returning();
+    
+    return result[0];
+  }
+
+  async deleteWidget(id: string): Promise<boolean> {
+    const result = await db.delete(schema.widgets).where(eq(schema.widgets.id, id)).returning();
+    return result.length > 0;
+  }
+
+  // ===================================
+  // Submission Methods
+  // ===================================
+
+  async createSubmission(insertSubmission: InsertSubmission): Promise<Submission> {
+    const id = randomUUID();
+    
+    const result = await db.insert(schema.submissions).values({
+      id,
+      widgetId: insertSubmission.widgetId,
+      cnpj: insertSubmission.cnpj,
+      email: insertSubmission.email,
+      password: insertSubmission.password,
+      companyName: insertSubmission.companyName,
+      cnae: insertSubmission.cnae,
+      whatsapp: insertSubmission.whatsapp || null,
+      status: insertSubmission.status || "approved",
+    }).returning();
+    
+    return result[0];
+  }
+
+  async getSubmissionsByWidget(widgetId: string): Promise<Submission[]> {
+    return db.select().from(schema.submissions).where(eq(schema.submissions.widgetId, widgetId));
+  }
+
+  async getSubmissionsByOwner(ownerId: string): Promise<Submission[]> {
+    // Join widgets and submissions to get all submissions from owner's widgets
+    return db.select({
+      id: schema.submissions.id,
+      widgetId: schema.submissions.widgetId,
+      cnpj: schema.submissions.cnpj,
+      email: schema.submissions.email,
+      password: schema.submissions.password,
+      companyName: schema.submissions.companyName,
+      cnae: schema.submissions.cnae,
+      whatsapp: schema.submissions.whatsapp,
+      status: schema.submissions.status,
+      createdAt: schema.submissions.createdAt,
+    })
+    .from(schema.submissions)
+    .innerJoin(schema.widgets, eq(schema.submissions.widgetId, schema.widgets.id))
+    .where(eq(schema.widgets.ownerId, ownerId));
+  }
+
+  async getSubmissionByCnpj(widgetId: string, cnpj: string): Promise<Submission | undefined> {
+    const submissions = await db.select()
+      .from(schema.submissions)
+      .where(
+        and(
+          eq(schema.submissions.widgetId, widgetId),
+          eq(schema.submissions.cnpj, cnpj)
+        )
+      )
+      .limit(1);
+    
+    return submissions[0];
+  }
+
+  // ===================================
+  // Legacy Methods (For Compatibility)
+  // ===================================
+
+  async getB2BAccountByCnpj(cnpj: string): Promise<B2BAccount | undefined> {
+    const accounts = await db.select().from(schema.b2bAccounts).where(eq(schema.b2bAccounts.cnpj, cnpj)).limit(1);
+    return accounts[0];
+  }
+
+  async getConfiguration(): Promise<WidgetConfiguration | undefined> {
+    const configs = await db.select().from(schema.widgetConfigurations).limit(1);
+    return configs[0];
+  }
+
+  async updateConfiguration(updates: Partial<WidgetConfiguration>): Promise<WidgetConfiguration> {
+    // Get existing config or create one
+    let config = await this.getConfiguration();
+    
+    if (!config) {
+      const id = randomUUID();
+      const result = await db.insert(schema.widgetConfigurations).values({
+        id,
+        allowedCnaes: updates.allowedCnaes || [],
+        whatsappEnabled: updates.whatsappEnabled || false,
+        extraFieldsEnabled: updates.extraFieldsEnabled || false,
+      }).returning();
+      return result[0];
+    }
+    
+    const result = await db.update(schema.widgetConfigurations)
+      .set(updates)
+      .where(eq(schema.widgetConfigurations.id, config.id))
+      .returning();
+    
+    return result[0];
+  }
+}
+
+// Use DBStorage for production, MemStorage for testing
+export const storage: IStorage = process.env.DATABASE_URL ? new DBStorage() : new MemStorage();

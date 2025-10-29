@@ -119,10 +119,13 @@ export type CNPJValidationRequest = z.infer<typeof cnpjValidationRequestSchema>;
 export const cnpjValidationResponseSchema = z.object({
   valid: z.boolean(),
   message: z.string(),
+  alreadyRegistered: z.boolean().optional(),
   companyData: z.object({
     cnpj: z.string(),
     companyName: z.string(),
     cnae: z.string(),
+    email: z.string().optional(),
+    phone: z.string().optional(),
   }).optional(),
   account: z.object({
     email: z.string(),

@@ -1,61 +1,130 @@
-import { useState } from "react";
-import { useLocation } from "wouter";
+import { useState, useRef, useEffect } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
-import { ShoppingCart, Loader2, Check, Copy, Lock, AlertCircle } from "lucide-react";
+import { ShoppingCart, Loader2, Check, Copy, AlertCircle, ArrowRight, Lock as LockIcon, Eye, EyeOff } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { cnpjValidationRequestSchema, type CNPJValidationRequest, type CNPJValidationResponse } from "@shared/schema";
+import { type CNPJValidationResponse } from "@shared/schema";
 
-type WidgetState = "form" | "validating" | "success" | "error";
+type WidgetStep = "cnpj" | "validating" | "email" | "success" | "error";
 
-// Use the shared schema from @shared/schema.ts
-type RegistrationFormValues = CNPJValidationRequest;
+interface RegistrationWidgetProps {
+  publicToken?: string;
+  widgetName?: string;
+}
 
-export function RegistrationWidget() {
-  const [, setLocation] = useLocation();
+export function RegistrationWidget({ 
+  publicToken = "demo-widget",
+  widgetName = "Cadastro B2B"
+}: RegistrationWidgetProps = {}) {
   const { toast } = useToast();
   
-  const [state, setState] = useState<WidgetState>("form");
+  // State
+  const [step, setStep] = useState<WidgetStep>("cnpj");
+  const [cnpj, setCnpj] = useState("");
+  const [email, setEmail] = useState("");
+  const [companyName, setCompanyName] = useState("");
+  const [cnae, setCnae] = useState("");
   const [generatedPassword, setGeneratedPassword] = useState("");
-  const [passwordCopied, setPasswordCopied] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [isEmailValid, setIsEmailValid] = useState(false);
+  
+  // Refs
+  const emailInputRef = useRef<HTMLInputElement>(null);
 
-  const form = useForm<RegistrationFormValues>({
-    resolver: zodResolver(cnpjValidationRequestSchema),
-    defaultValues: {
-      cnpj: "",
-      email: "",
-      whatsapp: "",
-    },
-  });
+  // Auto-focus email when step changes to email
+  useEffect(() => {
+    if (step === "email" && emailInputRef.current) {
+      setTimeout(() => {
+        if (emailInputRef.current) {
+          emailInputRef.current.focus();
+        }
+      }, 100);
+    }
+  }, [step]);
 
-  const validateMutation = useMutation({
-    mutationFn: async (data: CNPJValidationRequest) => {
-      return apiRequest<CNPJValidationResponse>("POST", "/api/validate-cnpj", data);
+  // Validate email format with debounce (1 second after typing stops)
+  useEffect(() => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    
+    const timeoutId = setTimeout(() => {
+      setIsEmailValid(emailRegex.test(email));
+    }, 1000);
+
+    return () => clearTimeout(timeoutId);
+  }, [email]);
+
+  // Check CNPJ mutation (Step 1 - no email required)
+  const checkCnpjMutation = useMutation({
+    mutationFn: async (cnpjValue: string) => {
+      return apiRequest<any>("POST", "/api/check-cnpj", {
+        publicToken,
+        cnpj: cnpjValue,
+      });
     },
     onSuccess: (response) => {
-      if (response.valid && response.account) {
-        setGeneratedPassword(response.account.password);
-        setState("success");
+      if (response.alreadyRegistered) {
+        // Redirect directly to NuvemShop
+        toast({
+          title: "CNPJ já cadastrado! 🎉",
+          description: "Redirecionando para sua loja...",
+        });
+        setTimeout(() => {
+          window.location.href = "https://www.nuvemshop.com.br/login";
+        }, 1500);
+        return;
+      }
+      
+      if (response.valid && response.companyData) {
+        // Store company data
+        setCompanyName(response.companyData.companyName);
+        setCnae(response.companyData.cnae);
+        
+        // Email will be typed by user (API doesn't provide it)
+        setEmail("");
+        
+        // Move to email step
+        setStep("email");
       } else {
         setErrorMessage(response.message);
-        setState("error");
+        setStep("error");
       }
     },
     onError: (error: any) => {
       setErrorMessage(error.message || "Erro ao validar CNPJ. Tente novamente.");
-      setState("error");
+      setStep("error");
     },
   });
 
+  // Create account mutation
+  const createAccountMutation = useMutation({
+    mutationFn: async (emailValue: string) => {
+      return apiRequest<CNPJValidationResponse>("POST", "/api/validate-cnpj", {
+        publicToken,
+        cnpj: cnpj.replace(/\D/g, ""),
+        email: emailValue,
+      });
+    },
+    onSuccess: (response) => {
+      if (response.valid && response.account) {
+        setGeneratedPassword(response.account.password);
+        setStep("success");
+      } else {
+        setErrorMessage(response.message);
+        setStep("error");
+      }
+    },
+    onError: (error: any) => {
+      setErrorMessage(error.message || "Erro ao criar conta. Tente novamente.");
+      setStep("error");
+    },
+  });
+
+  // Format CNPJ
   const formatCNPJ = (value: string) => {
     const numbers = value.replace(/\D/g, "");
     if (numbers.length <= 14) {
@@ -68,175 +137,203 @@ export function RegistrationWidget() {
     return value;
   };
 
-  const onSubmit = (data: RegistrationFormValues) => {
-    setState("validating");
+  // Handlers
+  const handleCnpjSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCnpj = cnpj.replace(/\D/g, "");
     
-    const cleanCnpj = data.cnpj.replace(/\D/g, "");
-    validateMutation.mutate({
-      cnpj: cleanCnpj,
-      email: data.email,
-      whatsapp: data.whatsapp || undefined,
-    });
+    if (cleanCnpj.length !== 14) {
+      toast({
+        variant: "destructive",
+        title: "CNPJ inválido",
+        description: "Digite um CNPJ válido com 14 dígitos",
+      });
+      return;
+    }
+    
+    setStep("validating");
+    checkCnpjMutation.mutate(cleanCnpj);
+  };
+
+  const handleEmailSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (!email || !email.includes("@")) {
+      toast({
+        variant: "destructive",
+        title: "Email inválido",
+        description: "Digite um email válido",
+      });
+      return;
+    }
+    
+    createAccountMutation.mutate(email);
   };
 
   const handleCopyPassword = () => {
     navigator.clipboard.writeText(generatedPassword);
-    setPasswordCopied(true);
     toast({
-      title: "Senha copiada!",
-      description: "Guarde sua senha em um local seguro.",
+      title: "Senha copiada! 🎉",
+      description: "Redirecionando para sua loja...",
     });
-  };
-
-  const handleGoToLogin = () => {
-    setLocation("/login");
+    
+    // Redirect after 1 second
+    setTimeout(() => {
+      window.location.href = "https://www.nuvemshop.com.br/login";
+    }, 1000);
   };
 
   const resetForm = () => {
-    setState("form");
+    setStep("cnpj");
+    setCnpj("");
+    setEmail("");
     setErrorMessage("");
-    form.reset();
+    setCompanyName("");
+    setCnae("");
   };
 
   return (
-    <Card className="border shadow-xl rounded-2xl transition-all duration-300 overflow-hidden">
+    <Card className="border shadow-xl rounded-2xl transition-all duration-300 overflow-hidden max-w-md mx-auto">
       <AnimatePresence mode="wait">
-        {state === "form" && (
+        {/* Step 1: CNPJ Input */}
+        {step === "cnpj" && (
           <motion.div
-            key="form"
+            key="cnpj"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
             transition={{ duration: 0.3, ease: "easeOut" }}
           >
             <CardHeader className="space-y-1 p-8">
-              <CardTitle className="text-2xl font-semibold" data-testid="text-widget-title">
-                Cadastro B2B
+              <CardTitle className="text-2xl font-semibold">
+                {widgetName}
               </CardTitle>
-              <CardDescription data-testid="text-widget-description">
-                Valide seu CNPJ e crie sua conta empresarial
+              <CardDescription>
+                Digite seu CNPJ para verificar se sua empresa pode comprar
               </CardDescription>
             </CardHeader>
             <CardContent className="p-8 pt-0">
-              <Form {...form}>
-                <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
-                  <FormField
-                    control={form.control}
-                    name="cnpj"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-sm font-medium">
-                          CNPJ <span className="text-destructive">*</span>
-                        </FormLabel>
-                        <FormControl>
-                          <div className="relative">
-                            <Input
-                              {...field}
-                              data-testid="input-cnpj"
-                              type="text"
-                              placeholder="00.000.000/0000-00"
-                              maxLength={18}
-                              className="h-12 font-mono pr-10 rounded-lg transition-all duration-200"
-                              onChange={(e) => {
-                                const formatted = formatCNPJ(e.target.value);
-                                field.onChange(formatted);
-                              }}
-                            />
-                            <Lock className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                          </div>
-                        </FormControl>
-                        <p className="text-xs text-muted-foreground flex items-center gap-1">
-                          <Lock className="h-3 w-3" />
-                          Seus dados estão seguros
-                        </p>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
+              <form onSubmit={handleCnpjSubmit} className="space-y-4" autoComplete="on">
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Input
+                      type="text"
+                      name="cnpj"
+                      id="cnpj-input"
+                      placeholder="00.000.000/0000-00"
+                      value={cnpj}
+                      onChange={(e) => setCnpj(formatCNPJ(e.target.value))}
+                      maxLength={18}
+                      className="h-14 text-lg font-mono pr-10 rounded-lg"
+                      autoComplete="on"
+                      autoFocus
+                    />
+                    <LockIcon className="absolute right-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <p className="text-xs text-muted-foreground flex items-center gap-1">
+                    <LockIcon className="h-3 w-3" />
+                    Seus dados estão seguros e criptografados
+                  </p>
+                </div>
 
-                  <FormField
-                    control={form.control}
-                    name="email"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-sm font-medium">
-                          E-mail <span className="text-destructive">*</span>
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            data-testid="input-email"
-                            type="email"
-                            placeholder="seu@empresa.com"
-                            className="h-12 rounded-lg transition-all duration-200"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name="whatsapp"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel className="text-sm font-medium">
-                          WhatsApp (opcional)
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            data-testid="input-whatsapp"
-                            type="tel"
-                            placeholder="(00) 00000-0000"
-                            className="h-12 rounded-lg transition-all duration-200"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <Button
-                    data-testid="button-submit"
-                    type="submit"
-                    className="w-full h-12 rounded-lg transition-all duration-150"
-                    size="default"
-                    disabled={validateMutation.isPending}
-                  >
-                    <ShoppingCart className="h-4 w-4 mr-2" />
-                    Comprar agora
-                  </Button>
-                </form>
-              </Form>
+                <Button
+                  type="submit"
+                  size="lg"
+                  className="w-full h-14 text-lg rounded-lg"
+                >
+                  <ShoppingCart className="h-5 w-5 mr-2" />
+                  Comprar Agora
+                </Button>
+              </form>
             </CardContent>
           </motion.div>
         )}
 
-        {state === "validating" && (
+        {/* Validating State */}
+        {step === "validating" && (
           <motion.div
             key="validating"
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
-            transition={{ duration: 0.2, ease: "easeInOut" }}
-            className="p-8"
+            transition={{ duration: 0.2 }}
           >
-            <div className="flex flex-col items-center justify-center py-12 space-y-4" data-testid="container-validating">
-              <Loader2 className="h-12 w-12 animate-spin text-primary" data-testid="icon-loading" />
-              <p className="text-base text-muted-foreground" data-testid="text-validating">
-                Validando CNPJ...
-              </p>
-            </div>
+            <CardContent className="p-16 flex flex-col items-center justify-center">
+              <Loader2 className="h-12 w-12 animate-spin text-primary mb-4" />
+              <p className="text-lg font-medium">Validando sua empresa...</p>
+              <p className="text-sm text-muted-foreground mt-1">Aguarde um momento</p>
+            </CardContent>
           </motion.div>
         )}
 
-        {state === "success" && (
+        {/* Step 2: Email Confirmation */}
+        {step === "email" && (
+          <motion.div
+            key="email"
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -10 }}
+            transition={{ duration: 0.3, ease: "easeOut" }}
+          >
+            <CardHeader className="space-y-1 p-8">
+              <CardTitle className="text-2xl font-semibold">
+                Empresa Habilitada! 🎉
+              </CardTitle>
+              <CardDescription>
+                {companyName}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="p-8 pt-0">
+              <form onSubmit={handleEmailSubmit} className="space-y-4" autoComplete="on">
+                <div className="space-y-2">
+                  <label className="text-sm font-medium">
+                    Digite seu email de cadastro
+                  </label>
+                  <Input
+                    ref={emailInputRef}
+                    type="email"
+                    name="email"
+                    placeholder="seu@empresa.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="h-12 text-lg rounded-lg"
+                    autoComplete="email"
+                    required
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Será usado para acessar sua conta na loja
+                  </p>
+                </div>
+                <Button
+                  type="submit"
+                  size="lg"
+                  className="w-full h-12 rounded-lg"
+                  disabled={!isEmailValid || createAccountMutation.isPending}
+                >
+                  {createAccountMutation.isPending ? (
+                    <>
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      Criando conta...
+                    </>
+                  ) : (
+                    <>
+                      <ArrowRight className="h-5 w-5 mr-2" />
+                      Continuar
+                    </>
+                  )}
+                </Button>
+              </form>
+            </CardContent>
+          </motion.div>
+        )}
+
+        {/* Step 3: Success - Password Generated */}
+        {step === "success" && (
           <motion.div
             key="success"
             initial={{ opacity: 0, scale: 0.95 }}
             animate={{ opacity: 1, scale: 1.02 }}
+            exit={{ opacity: 0, scale: 0.95 }}
             transition={{ duration: 0.3, ease: "easeOut" }}
           >
             <CardHeader className="space-y-1 text-center p-8">
@@ -245,86 +342,63 @@ export function RegistrationWidget() {
                 animate={{ scale: 1 }}
                 transition={{ delay: 0.1, type: "spring", stiffness: 200 }}
                 className="mx-auto h-16 w-16 rounded-full bg-green-500/10 flex items-center justify-center mb-4"
-                data-testid="icon-success-container"
               >
-                <Check className="h-8 w-8 text-green-500" data-testid="icon-success" />
+                <Check className="h-8 w-8 text-green-500" />
               </motion.div>
-              <CardTitle className="text-2xl font-semibold" data-testid="text-success-title">
-                Cadastro aprovado!
+              <CardTitle className="text-2xl font-semibold">
+                Conta Criada com Sucesso!
               </CardTitle>
-              <CardDescription data-testid="text-success-description">
-                Sua conta foi criada com sucesso
+              <CardDescription>
+                Copie sua senha de acesso
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6 p-8 pt-0">
               <div className="space-y-2">
-                <Label className="text-sm font-medium">Sua senha gerada</Label>
                 <div className="relative">
-                  <div className="bg-muted rounded-lg p-4 font-mono text-2xl text-center tracking-wider select-all" data-testid="text-password">
-                    {generatedPassword}
+                  <div className="bg-muted rounded-lg border-2 border-dashed flex items-center justify-between px-6 py-5">
+                    <div className="flex-1 font-mono text-2xl text-center tracking-wider select-all">
+                      {showPassword ? generatedPassword : "••••-••••-••••"}
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-10 w-10 p-0 hover:bg-muted-foreground/10 flex-shrink-0 ml-2"
+                      onClick={() => setShowPassword(!showPassword)}
+                    >
+                      {showPassword ? (
+                        <EyeOff className="h-5 w-5 text-muted-foreground" />
+                      ) : (
+                        <Eye className="h-5 w-5 text-muted-foreground" />
+                      )}
+                    </Button>
                   </div>
                 </div>
                 <p className="text-xs text-muted-foreground text-center">
-                  Copie e guarde esta senha em um local seguro
+                  Guarde esta senha em um local seguro
                 </p>
               </div>
 
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.2, ease: "easeOut" }}
+              <Button
+                onClick={handleCopyPassword}
+                size="lg"
+                className="w-full h-14 text-lg rounded-lg"
               >
-                <Button
-                  data-testid="button-copy-password"
-                  onClick={handleCopyPassword}
-                  variant="outline"
-                  className="w-full h-12 rounded-lg transition-all duration-150"
-                  size="default"
-                >
-                  {passwordCopied ? (
-                    <>
-                      <Check className="h-4 w-4 mr-2" />
-                      Senha copiada!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-4 w-4 mr-2" />
-                      Copiar senha
-                    </>
-                  )}
-                </Button>
-              </motion.div>
-
-              <AnimatePresence>
-                {passwordCopied && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -10 }}
-                    transition={{ delay: 0.5, ease: "easeOut" }}
-                  >
-                    <Button
-                      data-testid="button-go-login"
-                      onClick={handleGoToLogin}
-                      className="w-full h-12 rounded-lg transition-all duration-150"
-                      size="default"
-                    >
-                      Fazer login
-                    </Button>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                <Copy className="h-5 w-5 mr-2" />
+                Copiar Senha e Ir para Loja
+              </Button>
             </CardContent>
           </motion.div>
         )}
 
-        {state === "error" && (
+        {/* Error State */}
+        {step === "error" && (
           <motion.div
             key="error"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.3, ease: "easeOut" }}
+            transition={{ duration: 0.3 }}
             className="animate-shake"
           >
             <CardHeader className="space-y-1 text-center p-8">
@@ -333,26 +407,24 @@ export function RegistrationWidget() {
                 animate={{ scale: 1, rotate: 0 }}
                 transition={{ type: "spring", stiffness: 200 }}
                 className="mx-auto h-16 w-16 rounded-full bg-destructive/10 flex items-center justify-center mb-4"
-                data-testid="icon-error-container"
               >
-                <AlertCircle className="h-8 w-8 text-destructive" data-testid="icon-error" />
+                <AlertCircle className="h-8 w-8 text-destructive" />
               </motion.div>
-              <CardTitle className="text-2xl font-semibold" data-testid="text-error-title">
-                Cadastro não autorizado
+              <CardTitle className="text-2xl font-semibold">
+                Cadastro Não Autorizado
               </CardTitle>
-              <CardDescription data-testid="text-error-message">
+              <CardDescription>
                 {errorMessage}
               </CardDescription>
             </CardHeader>
             <CardContent className="p-8 pt-0">
               <Button
-                data-testid="button-try-again"
                 onClick={resetForm}
                 variant="outline"
-                className="w-full h-12 rounded-lg transition-all duration-150"
-                size="default"
+                size="lg"
+                className="w-full h-12 rounded-lg"
               >
-                Tentar novamente
+                Tentar Novamente
               </Button>
             </CardContent>
           </motion.div>

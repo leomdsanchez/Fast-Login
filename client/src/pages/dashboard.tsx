@@ -39,8 +39,7 @@ export default function Dashboard() {
 
   const createWidgetMutation = useMutation({
     mutationFn: async (data: { name: string; allowedCnaes: string[] }) => {
-      const response = await apiRequest("POST", "/api/widgets", data);
-      return response.json();
+      return apiRequest("POST", "/api/widgets", data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/widgets"] });

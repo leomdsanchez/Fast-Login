@@ -4,7 +4,7 @@
 
 This is a **multi-tenant B2B registration widget system** that validates Brazilian company tax IDs (CNPJs) and restricts access based on business classification codes (CNAEs). The system provides embeddable registration forms that fetch company data from public APIs, validate business types against configurable allow-lists, and automatically generate secure access credentials for approved businesses.
 
-**Multi-Tenant Architecture (Updated Oct 2025)**: Each authenticated proprietário (business owner) can create and manage multiple customized registration widgets. Each widget has its own CNAE configuration, public token for embedding, and isolated submission tracking. The system now supports authentication via Replit Auth with Google, GitHub, Apple, and email/password login options.
+**Multi-Tenant Architecture (Updated Oct 2025)**: Each authenticated proprietário (business owner) can create and manage multiple customized registration widgets. Each widget has its own CNAE configuration, public token for embedding, and isolated submission tracking. The system supports traditional email/password authentication with bcrypt hashing and PostgreSQL session persistence.
 
 The application serves three primary interfaces:
 1. **Public Widget**: Embeddable registration form accessed via unique publicToken
@@ -68,8 +68,8 @@ Preferred communication style: Simple, everyday language.
 
 1. **users table** (Multi-tenant proprietários):
    - Stores authenticated business owners
-   - Fields: id (serial PK), replitAuthId (unique), email, name, createdAt
-   - replitAuthId links to Replit Auth identity
+   - Fields: id (UUID PK), email (unique), passwordHash, createdAt, updatedAt
+   - Uses bcrypt for password hashing (salt rounds: 10)
 
 2. **sessions table** (PostgreSQL session storage):
    - Stores Express session data for persistence
@@ -86,7 +86,10 @@ Preferred communication style: Simple, everyday language.
    - Fields: id (serial PK), widgetId (FK to widgets), cnpj, email, password, companyName, whatsapp, createdAt
    - Tenant-scoped: submissions linked to specific widgets
 
-**Storage Abstraction**: IStorage interface with MemStorage in-memory implementation for development/MVP. MemStorage includes multi-tenant methods (getWidgetsByOwner, getSubmissionsByWidget, etc.).
+**Storage Abstraction**: IStorage interface with two implementations:
+- **DBStorage**: PostgreSQL persistence using Drizzle ORM (used when DATABASE_URL is set)
+- **MemStorage**: In-memory fallback for testing (used when DATABASE_URL is not available)
+Both implementations support multi-tenant methods (getWidgetsByOwner, getSubmissionsByWidget, etc.).
 
 **Migration Strategy**: Drizzle Kit handles schema migrations with `npm run db:push --force` command.
 
@@ -99,17 +102,18 @@ Preferred communication style: Simple, everyday language.
 
 ### Authentication and Authorization
 
-**Proprietário Authentication (Replit Auth)**: Multi-tenant authentication using Replit Auth with support for:
-- Google OAuth
-- GitHub OAuth
-- Apple OAuth  
-- Email/password authentication
+**Proprietário Authentication**: Traditional email/password authentication system:
+- **Registration**: POST `/api/register` - Creates user with bcrypt password hash (10 rounds)
+- **Login**: POST `/api/login` - Validates credentials and creates session
+- **Logout**: POST `/api/logout` - Destroys session
+- **Current User**: GET `/api/auth/user` - Returns authenticated user info
 
 **Implementation Details**:
-- `server/replitAuth.ts` configures Replit Auth strategy with custom callback handlers
-- On successful login, user record is created/updated in `users` table with replitAuthId
-- Sessions persisted in PostgreSQL via connect-pg-simple session store
+- Password hashing: bcrypt with 10 salt rounds
+- Sessions: PostgreSQL persistence via connect-pg-simple (7-day TTL)
+- Session store: Automatically creates `sessions` table if missing
 - `isAuthenticated` middleware protects dashboard and widget management routes
+- Session cookies: httpOnly, secure in production, 7-day maxAge
 
 **B2B Registration Password Generation**: For validated CNPJ submissions, passwords are auto-generated server-side using 12-character alphanumeric format (XXXX-XXXX-XXXX), excluding visually similar characters (I, l, 1, O, 0).
 
@@ -120,7 +124,7 @@ Preferred communication style: Simple, everyday language.
 - Widget CRUD operations filtered by `ownerId` at storage layer
 
 **Key Design Decisions**:
-- Replit Auth provides seamless SSO experience without managing OAuth apps
+- Simple email/password auth keeps dependencies minimal (KISS principle)
 - PostgreSQL session store ensures sessions persist across server restarts
 - publicToken enables secure embedding without exposing proprietário credentials
 - Tenant scoping enforced at API layer prevents cross-tenant data leaks
