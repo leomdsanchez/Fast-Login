@@ -41,11 +41,7 @@ export default function AuthPage() {
   const authMutation = useMutation({
     mutationFn: async (data: AuthFormData) => {
       const endpoint = isLogin ? "/api/login" : "/api/register";
-      const response = await apiRequest(endpoint, {
-        method: "POST",
-        body: JSON.stringify(data),
-        headers: { "Content-Type": "application/json" },
-      });
+      const response = await apiRequest("POST", endpoint, data);
       return response.json();
     },
     onSuccess: () => {
